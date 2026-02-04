@@ -1,0 +1,170 @@
+---
+title: "Volcano Plots"
+output: html_notebook
+---
+
+Read in the datasheet as an excel file or csv with the output
+```{r}
+#change WD to file location first, then run this chunk
+#install.packages("rlang")
+library(readxl)
+library(ggrepel)
+library(ggplot2)
+#library(gtools)
+#install.packages("dplyr")    # alternative installation of the %>%
+library(magrittr) # needs to be run every time you start R and want to use %>%
+library(dplyr)    # alternatively, this also loads %>%
+
+df.BR<-as.data.frame(read_excel("/Users/chaungo/Library/CloudStorage/Box-Box/Backus_Lab/Chau_Ngo/Fragpipe_Search_and_Processed_Datasets/fp22.0/SEE-CITE_revision/Normallization OFF - Incorrect MBR/20230621_ST-B1-106_ST-B1-107_with-normalization_correct/Processed Datasets/20230621_ST-B1-106_ST-B1-107_with-normalization_4b-5c/20230621_ST-B1-106_ST-B1-107_with-normalization_4b-5c_imputed.xlsx")) ##change the file path to your dataset
+#version 3 has contaminants manually deleted and unique spectral counts 0-1 deleted
+df.BR<-df.BR[,c(1:9)] #select correct columns for the two conditions to be compared including reps and Protein ID and & protein IDs and entry name columns
+#Omit rows with zeros
+df.BR[df.BR==0] <-NA
+df.BR <- na.omit(df.BR) #remove NA values
+
+df.BR<-as.data.frame(df.BR)
+#df.BR[,1:6]<-log2(df.BR[,1:6])
+
+#need to remove contaminants
+```
+df.BR
+
+
+Two tailed t-test:
+```{r}
+#Here you want to assign your group 1 & 2 so in this example UV crosslinked and no UV
+
+#Determine variance
+vartest <- function(df.BR, grp1, grp2) {
+x = as.numeric(df.BR[grp1])
+y = as.numeric(df.BR[grp2])
+results.BR = var.test(x, y)
+results.BR$p.value
+}
+varpvalue = apply(df.BR, 1, vartest, grp1 = c(4:6), grp2 = c(1:3))
+
+#t-test for groups variance equal
+ttest <- function(df.BR, grp1, grp2) {
+    x = as.numeric(df.BR[grp1])
+    y = as.numeric(df.BR[grp2])
+    results.BR = t.test(x, y, var.equal = T)
+    results.BR$p.value
+ }
+rawpvalue1 = apply(df.BR, 1, ttest, grp1 = c(4:6), grp2 = c(1:3))
+
+##t-test for groups with variances unequal
+ttest2 <- function(df.BR, grp2, grp1) {
+    x = as.numeric(df.BR[grp2])
+    y = as.numeric(df.BR[grp1])
+    results.BR = t.test(x, y,var.equal = F) ##variances unequal
+    results.BR$p.value}
+rawpvalue2 = apply(df.BR, 1, ttest2, grp1 = c(4:6), grp2 = c(1:3))
+
+df.BR[,c(1:6)]<-sapply(df.BR[,c(1:6)], as.numeric)  ##convert to numeric
+control = apply(df.BR[,c(4:6)], 1, mean) #calcualte mean within groups
+test = apply(df.BR[,c(1:3)], 1, mean) #calcualte mean within groups
+```
+
+
+Calculate foldchange:
+
+Do we have a FC? If have t-test difference from Max QUant, run this following line.
+```{r}
+#foldchange <- as.numeric(df.BR[,9])
+```
+
+If don't have FC, can calculate manually by running the next three lines therfore, remove the "#"
+```{r}
+control.grp1 = apply(df.BR[,c(4:6)], 1, mean) 
+test.grp1 = apply(df.BR[,c(1:3)], 1, mean)
+foldchange <- test.grp1 -control.grp1 
+foldchange<-as.numeric(foldchange)
+```
+
+Make a table for the plot:
+```{r}
+results.BR = cbind(foldchange, rawpvalue1, rawpvalue2, varpvalue)
+results.BR = as.data.frame(results.BR)
+results.BR$rawpvalue1[results.BR$varpvalue < 0.05] <- NA  #keep the right p value, depending on variance calcuation
+results.BR$rawpvalue2[results.BR$varpvalue > 0.05] <- NA  #keep the right p value, depending on variance calcuation
+results.BR$rawpvalue1<-apply(results.BR[,2:3], 1, function(x) toString(na.omit(x)))  #keep the right p value
+results.BR$rawpvalue1<-as.numeric(results.BR$rawpvalue1) #make sure numeric
+results.BR<-results.BR[,1:2] #keep the right p value
+
+results.BR$label <- as.character(df.BR[,7]) #ProteinNames column, abreviation
+results.BR$name<-as.character(df.BR[,8]) #GeneNames column, abreviation
+results.BR$description<-as.character(df.BR[,9]) #ProteinNames column, abreviation
+results.BR$foldchange<-as.numeric(results.BR$foldchange)
+#results.BR$rawpvalue1<-p.adjust(results.BR$rawpvalue1,method="BH") #adjusted p value
+results.BR$Category <- "NS"
+results.BR$Category[results.BR$foldchange > 1 & results.BR$rawpvalue < 0.05] <- "UP"  
+    #Here you can change the foldchange cutoff values currently set to 1.5 and -1.5. Orther common cutoffs are 2, -2.
+results.BR$Category[results.BR$foldchange < -1  & results.BR$rawpvalue < 0.05] <- "DOWN"
+
+results.BR[results.BR==0] <-NA
+results.BR <- na.omit(results.BR) #remove NA values
+```
+
+Label specific proteins:
+```{r}
+#results.BR<-as.data.frame(results.BR) #make sure data frame
+#results.BR<-as.data.frame(read_excel( "20230202_FP19_STING_BRII165_FAIMS_noFAIMS.xlsx"))
+results.BR$name<-gsub("_HUMAN","",gsub("sp\\|","",results.BR$name))
+
+#create a subplot. This is so you can selectively label indicated proteins on your volcano plot
+cols <- c("UP" = "dodgerblue", "DOWN" = "red", "NS" = "grey")
+
+
+sig_BR_genes <- results.BR %>%
+  filter(name %in% c("ADK","NUP155","BTK","LYN","RIPK1","RIPK2","FKBP7","MAPKAPK2","GOLIM4","COX5A","NDUFB10","STOML2","ETFDH","HINT3","AGK","RMDN1","TIMM13","DHRS1","SLC25A20"))
+#list the proteins you want labeled and make sure to specifiy the column they are in; in this case "name"
+test <- as.data.frame(sig_BR_genes)
+up_BR_gene <- results.BR %>%
+  filter(name %in% c("AAK1","ABL1","ABL2","ABR","TNK2","ACVR2A","ACVR2B","ADCK1","ADCK2","ADCK3","ADCK4","ADCK5","AKT1","AKT2","AKT3","ALK","ACVRL1","ACVR1","ACVR1B","ACVR1C","PRKAA1","PRKAA2","RIPK4","NPR1","NPR2","ARAF","ATM","ATR","AXL","ALPK3","ALPK2","ALPK1","AURKA","AURKB","AURKC","ADRBK1","ADRBK2","BAZ1A","BAZ1B","BCKDK","BCR","BMP2K","BLK","BLVRA","BMPR1A","BMPR1B","BMPR2","BMX","BRAF","BRD2","BRD3","BRD4","BRDT","PTK6","BRSK1","BRSK2","BTK","BUB1","BUB1B","CASK","PTK7","CDK20","CDK1","CDC7","CDK10","CDK19","CDK2","CDK3","CDK4","CDK5","CDK6","CDK7","CDK8","CDK9","CDKL1","CDKL2","CDKL3","CDKL4","CDKL5","CDK13","CHEK1","CHEK2","CSNK1A1","CSNK1A1L","CSNK1D","CSNK1E","CSNK1G1","CSNK1G2","CSNK1G3","CSNK2A1","CSNK2A2","STK35","PDIK1L","CLK1","CLK2","CLK3","CLK4","MAP3K8","CIT","CDK12","CSK","MATK","GUCY2D","GUCY2F","CAMK1","PNCK","CAMK1D","CAMK1G","CAMK2A","CAMK2B","CAMK2D","CAMK2G","CAMK4","CAMKK1","CAMKK2","TRPM7","TRPM6","COL4A3BP","DAPK1","DAPK2","DAPK3","DCLK1","DCLK2","DCLK3","DDR1","DDR2","MAP3K12","DMPK","CDC42BPG","PRKDC","STK17A","STK17B","DYRK1A","DYRK1B","DYRK2","DYRK3","DYRK4","EGFR","EPHA1","EPHA10","EPHA2","EPHA3","EPHA4","EPHA5","EPHA6","EPHA7","EPHA8","EPHB1","EPHB2","EPHB3","EPHB4","EPHB6","ERBB2","ERBB3","ERBB4","MAPK3","MAPK1","MAPK6","MAPK4","MAPK7","MAPK15","PTK2","FASTK","FER","FES","FGFR1","FGFR2","FGFR3","FGFR4","FGR","FLT1","FLT3","FLT4","CSF1R","MTOR","FRK","FYN","STK36","STK19","GAK","MAP4K2","EIF2AK4","EIF2AK4","GRK4","GRK5","GRK6","GRK7","GSK3A","GSK3B","GTF2F1","HCK","MAP4K4","TNNI3K","HIPK1","HIPK2","HIPK3","HIPK4","MAP4K1","EIF2AK1","GUCY2C","HUNK","GSG2","ICK","IGF1R","CHUK","IKBKB","IKBKE","ILK","INSR","IRAK1","IRAK2","IRAK3","IRAK4","ERN1","ERN2","INSRR","ITK","JAK1","JAK1","JAK2","JAK2","JAK3","JAK3","MAPK8","MAPK9","MAPK10","KDR","MAP4K5","MAP4K3","UHMK1","KIT","KSR1","KSR2","LATS1","LATS2","LCK","LIMK1","LIMK2","STK11","AATK","LMTK2","LMTK3","STK10","LRRK1","LRRK2","LTK","LYN","MAP3K13","MAK","MAP2K1","MAP2K2","MAP2K3","MAP2K4","MAP2K5","MAP2K6","MAP2K7","MAP3K1","MAP3K19","MAP3K2","MAP3K3","MAP3K4","MAP3K5","MAP3K6","MAP3K15","MAPKAPK2","MAPKAPK3","MAPKAPK5","MARK1","MARK2","MARK3","MARK4","MAST1","MAST2","MAST3","MAST4","MASTL","MELK","MERTK","MET","MINK1","AMHR2","MAP3K9","MAP3K10","MAP3K11","
+                     MLK4","MLKL","MKNK1","MKNK2","MOK","MOS","STK16","CDC42BPA","CDC42BPB","RPS6KA5","RPS6KA5","RPS6KA4","RPS6KA4","SRPK3","STK4","STK3","STK24","STK26","MUSK","MYO3A","MYO3B","PKMYT1","STK38","STK38L","NEK1","NEK10","NEK11","NEK2","NEK3","NEK4","NEK5","NEK6","NEK7","NEK8","NEK9","MAP3K14","NIM1K","NLK","NRBP1","NRBP2","NRK","NUAK1","NUAK2","OXSR1","OBSCN","OBSCN","PAK1","PAK2","PAK3","PAK4","PAK7","PAK6","PAN3","PASK","PBK","CDK16","CDK17","CDK18","PDGFRA","PDGFRB","PDK1","PDK2","PDK3","PDK4","PDPK1","EIF2AK3","CDK14","CDK15","PHKG1","PHKG2","PIK3R4","PIM1","PIM2","PIM3","PINK1","CDK11B","PRKACA","PRKACB","PRKACG","PRKCA","PRKCB","PRKCD","PRKCE","PRKCG","PRKCH","PRKCI","PRKCQ","PRKCZ","PRKD1","PRKD2","PRKD3","PRKG1","PRKG2","PKN1","PKN2","PKN3","EIF2AK2","PLK1","PLK2","PLK3","PLK4","PRKX","PRKY","PRPF4B","TP53RK","PSKH1","PSKH2","PTK2B","SIK2","SIK3","RAF1","RET","GRK1","RIOK1","RIOK2","RIOK3","RIPK1","RIPK2","RIPK3","RNASEL","ROCK1","ROCK2","MST1R","ROR1","ROR2","ROS1","RPS6KA1","RPS6KA1","RPS6KA3","RPS6KA3","RPS6KA2","RPS6KA2","RPS6KA6","RPS6KA6","RPS6KC1","RPS6KL1","RYK","SBK1","SCYL1","SCYL2","SCYL3","SGK1","SGK2","SGK3","SIK1","SLK","SMG1","SNRK","SPEG","SPEG","SRC","SRMS","SRPK1","SRPK2","TSSK6","STK33","STK39","STRADA","STRADB","SYK","SBK2","STKLD1","MYLK4","SBK3","POMK","SgK223","PEAK1","ANKK1","TEX14","STK31","TEX14","PKDCC","SgK494","STK40","DSTYK","PXK","STYK1","TAF1","TAF1L","MAP3K7","TAOK1","TAOK2","TAOK3","TBCK","TBK1","TEC","TESK1","TESK2","TGFBR1","TGFBR2","TIE1","TEK","TRIM66","TRIM24","TRIM28","TRIM33","TLK1","TLK2","TNIK","TNK1","NTRK1","NTRK2","NTRK3","TRRAP","TSSK1B","TSSK2","TSSK3","TSSK4","TTBK1","TTBK2","TTK","TTN","TXK","TYK2","TYK2","TYRO3","KALRN","TRIB1","TRIB2","TRIB3","TRIO","ULK1","ULK2","ULK3","ULK4","CAMKV","VRK1","VRK2","VRK3","WEE1","WEE2","WNK1","WNK2","WNK3","WNK4","STK32A","STK32B","STK32C","YES1","STK25","ZAK","ZAP70","MYLK3","EEF2K","MAPK14","MAPK11","MAPK13","MAPK12","RPS6KB1","RPS6KB2","MYLK2","MYLK"))
+
+down_BR_gene <- results.BR %>%
+  filter(name %in% c())
+```
+
+Make volcano plot:
+```{r}
+volcano = ggplot(data = results.BR, aes(x = 1*foldchange, y = -1*log10(rawpvalue1), label=name))
+p.STING <- volcano +
+    #create subplot parameters
+  geom_point(aes(colour = Category), 
+             alpha = 0.8, 
+             shape = 16,
+             size = 3) + 
+  geom_point(data = as.data.frame(up_BR_gene),
+             alpha = 0.8, 
+             shape = 16,
+             size = 3, 
+             colour = "black",) + 
+  geom_point(data = down_BR_gene,
+             alpha = 0.8, 
+             shape = 16,
+             size = 3, 
+             colour = "gray") +
+        geom_vline(xintercept=c(-1, 1), col="black") +    ###change the dark green line here
+        geom_hline(yintercept=-log10(0.05), col="black")+
+        theme_classic(base_size = 25)+
+  
+        geom_label_repel(data = as.data.frame(sig_BR_genes), # Add labels last to appear as the top layer  
+                   aes(label = name),
+                   force = 2,
+                   nudge_y = 1,
+                   size = 3.0) +    
+        scale_colour_manual(values = cols) +###can adjust the colors with hex codes or words
+
+        theme(panel.background = element_rect(fill = "transparent", colour = "white"), plot.background = element_rect(fill = "transparent", colour = "white"))+
+        labs(title= "", y=expression(-log[10](p)),x =expression(log[2](FC)))+     ###change the tile of the plot here
+        theme(legend.position = "right")+ scale_x_continuous(breaks = c(seq(-8, 8, 2)), limits = c(-8, 8)) # Modify x-axis range and tick intervals 
+
+ggsave("20230621_ST-B1-106_ST-B1-107_with-normalization_4b-5c_V2_dpi=300.pdf", width = 7, height = 5,dpi = 300)   ##name the output plot here, it should show up in you working directory
+
+p.STING
+```
+```{r}
+write.csv(results.BR, file = "20230621_ST-B1-106_ST-B1-107_with-normalization_4b-5c_V2.csv")
+```
